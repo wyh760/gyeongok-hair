@@ -5,7 +5,8 @@
 // · 모든 요청(OPTIONS 제외)은 Authorization: Bearer <사장님 로그인 JWT> 가 필수입니다.
 //     → supabase.auth.getUser(token) 로 유효한 로그인 세션인지 확인하고, 없거나 틀리면 401 을 돌려줍니다.
 // · POST /functions/v1/admin-api   body: { action, ... }
-//     list          { }                                             → 회원(복호화된 전체 번호)·쿠폰·이력
+//     list          { historyPage?, historyPageSize? }             → 회원(복호화된 전체 번호)·쿠폰·이력(페이지)·통계·회원별 라운드 수
+//     member-history { memberId, page?, pageSize? }                 → 한 회원의 매장 활동(이력) 페이지 [2026-12-26]
 //     create        { name, phone, memo, pin? }                     → 신규 회원
 //     update        { id, name, phone, memo }                       → 회원 정보 수정
 //     delete        { id }                                          → 회원 삭제
@@ -19,6 +20,11 @@
 // · 암호화 키·해시 솔트는 Edge Function Secrets(PHONE_ENC_KEY, PHONE_HASH_SALT)에만 있고
 //   DB 래퍼 RPC(api_admin_list_members / api_admin_create_member / api_admin_update_member)에 인자로 넘깁니다.
 // · verify_jwt = false 로 배포하고, 이 함수 안에서 auth.getUser() 로 직접 검증합니다 (401 응답을 일관되게 돌려주기 위함).
+// · [2026-12-26] 최근 매장 활동(history) 페이지네이션 — list 는 historyPage·historyPageSize(기본 1·10, 최대 100)로
+//   history 한 페이지와 전체 건수(historyTotal)·총 페이지(historyTotalPages)를 돌려주고, 대시보드 요약
+//   (stats: 오늘 스탬프·이번 달 스탬프·이번 달 무료권 사용)와 회원별 완료 라운드(roundsByMember)도 함께 계산합니다.
+//   회원별 보기는 member-history 로 그 회원의 history 만 page·pageSize 로 페이지 조회합니다.
+//   (예전에는 .limit(1000) 으로 잘라 왔기 때문에 1000건을 넘는 이력은 볼 수 없었습니다.)
 // =============================================================================
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -30,7 +36,10 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Max-Age': '86400',
 };
 
-const HISTORY_LIMIT = 1000;
+// [2026-12-26] 최근 매장 활동 페이지네이션 — 한 페이지 기본 10건 · 최대 100건 (회원별 보기는 최대 200건: 상세 패널용)
+const HISTORY_PAGE_SIZE_DEFAULT = 10;
+const HISTORY_PAGE_SIZE_MAX = 100;
+const MEMBER_HISTORY_PAGE_SIZE_MAX = 200;
 
 const ACTION_ALIASES: Record<string, string> = {
   'list': 'list',
@@ -61,6 +70,11 @@ const ACTION_ALIASES: Record<string, string> = {
   'admin-delete-coupon': 'delete-coupon',
   'issue-coupon': 'issue-coupon',
   'admin-issue-coupon': 'issue-coupon',
+  // [2026-12-26] 회원별 매장 활동(이력) 페이지 조회
+  'member-history': 'member-history',
+  'member-activity': 'member-history',
+  'history-by-member': 'member-history',
+  'admin-member-history': 'member-history',
 };
 
 function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
@@ -199,18 +213,64 @@ function errorStatus(err: RpcErrorLike): number {
   return 500;
 }
 
+/* ---------- [2026-12-26] 페이지네이션 · KST 집계 도우미 ---------- */
+
+// 한국시간(KST = UTC+9, DST 없음) 기준 오늘 0시 / 이번 달 1일 0시를 UTC ISO 문자열로 돌려줍니다.
+function kstStartOfDayIso(now: Date): string {
+  const k = new Date(now.getTime() + 9 * 3600 * 1000);
+  return new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate()) - 9 * 3600 * 1000).toISOString();
+}
+
+function kstStartOfMonthIso(now: Date): string {
+  const k = new Date(now.getTime() + 9 * 3600 * 1000);
+  return new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), 1) - 9 * 3600 * 1000).toISOString();
+}
+
+function clampPage(v: unknown, fallback = 1): number {
+  return Math.max(1, intOr(v, fallback));
+}
+
+function clampPageSize(v: unknown, max: number, fallback = HISTORY_PAGE_SIZE_DEFAULT): number {
+  return Math.min(max, Math.max(1, intOr(v, fallback)));
+}
+
 /* ---------- 액션 ---------- */
 
-async function doList(s: { encKey: string; salt: string }): Promise<Response> {
+async function doList(s: { encKey: string; salt: string }, body: Record<string, unknown>): Promise<Response> {
   const client = db();
-  const [membersRes, couponsRes, historyRes] = await Promise.all([
+
+  // [2026-12-26] 최근 매장 활동 서버 페이지네이션 — historyPage · historyPageSize (예전 .limit(1000) 잘림 제거)
+  const pageSize = clampPageSize(
+    pick(body, 'historyPageSize', 'history_page_size', 'pageSize', 'page_size'),
+    HISTORY_PAGE_SIZE_MAX,
+  );
+  const page = clampPage(pick(body, 'historyPage', 'history_page', 'page'));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  // [2026-12-26] 대시보드 요약(오늘 스탬프·이번 달 스탬프·이번 달 무료권 사용) — 페이지와 무관하게 서버가 전체 이력에서 집계
+  const now = new Date();
+  const dayStart = kstStartOfDayIso(now);
+  const monthStart = kstStartOfMonthIso(now);
+
+  const [membersRes, couponsRes, historyRes, todayRes, monthStampRes, monthUsedRes, roundsRes] = await Promise.all([
     (client as unknown as DynamicRpc).rpc('api_admin_list_members', { p_enc_key: s.encKey }),
     client.from('coupons').select('*').order('issued_at', { ascending: false }),
-    client.from('history').select('*').order('created_at', { ascending: false }).limit(HISTORY_LIMIT),
+    client.from('history').select('*', { count: 'exact' })
+      .order('created_at', { ascending: false }).order('id', { ascending: false })
+      .range(from, to),
+    client.from('history').select('id', { count: 'exact', head: true }).eq('type', 'stamp_add').gte('created_at', dayStart),
+    client.from('history').select('id', { count: 'exact', head: true }).eq('type', 'stamp_add').gte('created_at', monthStart),
+    client.from('history').select('id', { count: 'exact', head: true }).eq('type', 'coupon_use').gte('created_at', monthStart),
+    client.from('history').select('member_id').eq('type', 'coupon_issue'),
   ]);
   if (membersRes.error) throw membersRes.error;
   if (couponsRes.error) throw couponsRes.error;
   if (historyRes.error) throw historyRes.error;
+  if (todayRes.error) throw todayRes.error;
+  if (monthStampRes.error) throw monthStampRes.error;
+  if (monthUsedRes.error) throw monthUsedRes.error;
+  if (roundsRes.error) throw roundsRes.error;
 
   let members = membersRes.data as unknown;
   if (typeof members === 'string') {
@@ -220,11 +280,68 @@ async function doList(s: { encKey: string; salt: string }): Promise<Response> {
       members = [];
     }
   }
+  const history = Array.isArray(historyRes.data) ? historyRes.data : [];
+  const historyTotal = typeof historyRes.count === 'number' ? historyRes.count : history.length;
+
+  // [2026-12-26] 회원별 완료 라운드(무료권 자동 발급 횟수) — CSV 내보내기·상세 표시용
+  const roundsByMember: Record<string, number> = {};
+  for (const row of (Array.isArray(roundsRes.data) ? roundsRes.data : []) as Array<{ member_id?: string }>) {
+    if (row && row.member_id) roundsByMember[row.member_id] = (roundsByMember[row.member_id] ?? 0) + 1;
+  }
+
   return json({
     ok: true,
     members: Array.isArray(members) ? members : [],
     coupons: Array.isArray(couponsRes.data) ? couponsRes.data : [],
-    history: Array.isArray(historyRes.data) ? historyRes.data : [],
+    history,
+    // [2026-12-26] 페이지네이션 정보 + 대시보드 요약
+    historyTotal,
+    historyPage: page,
+    historyPageSize: pageSize,
+    historyTotalPages: Math.max(1, Math.ceil(historyTotal / pageSize)),
+    stats: {
+      todayStamps: typeof todayRes.count === 'number' ? todayRes.count : 0,
+      monthStamps: typeof monthStampRes.count === 'number' ? monthStampRes.count : 0,
+      monthUsed: typeof monthUsedRes.count === 'number' ? monthUsedRes.count : 0,
+    },
+    roundsByMember,
+  });
+}
+
+// [2026-12-26] 회원별 매장 활동 — 특정 회원의 history 만 page·pageSize 로 페이지 조회
+async function doMemberHistory(body: Record<string, unknown>): Promise<Response> {
+  const memberId = str(pick(body, 'memberId', 'member_id', 'p_member_id', 'id')).trim();
+  if (!memberId) {
+    return json({ ok: false, error: 'member_required', message: '활동을 볼 회원을 선택해 주세요.' }, 400);
+  }
+  const client = db();
+  const pageSize = clampPageSize(pick(body, 'pageSize', 'page_size', 'historyPageSize', 'history_page_size'), MEMBER_HISTORY_PAGE_SIZE_MAX);
+  const page = clampPage(pick(body, 'page', 'historyPage', 'history_page'));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const [historyRes, roundsRes] = await Promise.all([
+    client.from('history').select('*', { count: 'exact' })
+      .eq('member_id', memberId)
+      .order('created_at', { ascending: false }).order('id', { ascending: false })
+      .range(from, to),
+    client.from('history').select('id', { count: 'exact', head: true })
+      .eq('member_id', memberId).eq('type', 'coupon_issue'),
+  ]);
+  if (historyRes.error) throw historyRes.error;
+  if (roundsRes.error) throw roundsRes.error;
+
+  const history = Array.isArray(historyRes.data) ? historyRes.data : [];
+  const total = typeof historyRes.count === 'number' ? historyRes.count : history.length;
+  return json({
+    ok: true,
+    memberId,
+    history,
+    total,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    rounds: typeof roundsRes.count === 'number' ? roundsRes.count : 0,
   });
 }
 
@@ -360,7 +477,8 @@ export async function handler(req: Request): Promise<Response> {
 
   try {
     switch (action) {
-      case 'list': return await doList(secrets);
+      case 'list': return await doList(secrets, body);
+      case 'member-history': return await doMemberHistory(body);
       case 'create': return await doCreate(body, secrets);
       case 'update': return await doUpdate(body, secrets);
       case 'delete': return await doDelete(body);

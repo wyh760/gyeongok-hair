@@ -8,6 +8,11 @@
     · [2026-12-26] DB 암호화 연동: 회원 목록·수정·삭제는 admin_list_members / admin_update_member / admin_delete_member RPC 로
     · [2026-12-26] Edge Function 분리(5개 파일 구조) — DB RPC·테이블 직접 호출 제거 → 사장님용 Edge Function admin-api
       (POST {SUPABASE_URL}/functions/v1/admin-api · Authorization: Bearer <로그인 JWT> · action: list | create | update | delete | add-stamp | remove-stamp | use-points | use-coupon | delete-coupon | issue-coupon)
+    · [2026-12-26] 회원 명단 10건 페이지네이션 — PAGE_SIZE = 10 · 이전/다음 + 페이지 번호 + 「N / M 페이지」·전체 건수/범위 표시, 검색·필터 변경 시 1페이지로 리셋
+    · [2026-12-26] 최근 매장 활동 10건 페이지네이션 — admin-api list 에 historyPage·historyPageSize 를 넘겨 서버에서 10건씩 페이지 조회 (기존 .limit(1000) 잘림 제거)
+    · [2026-12-26] 최근 매장 활동 2가지 조회 모드 — 「회원 전체 보기」/「회원별 보기」(회원 검색·선택)
+      · 회원 명단에서 회원을 누르면 최근 매장 활동이 그 회원의 「회원별 보기」로 자동 전환 · 「회원 전체 보기」를 누르면 전체로 복귀
+      · 회원별 보기는 admin-api action=member-history (page/pageSize) 사용 · 모드 전환·회원 변경 시 1페이지로 리셋
 -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -303,6 +308,32 @@ ul { margin: 0; padding: 0; list-style: none; }
 .list-empty b { font-size: 14px; display: block; }
 .list-empty span { display: block; font-size: 12.5px; color: var(--quiet); margin-top: 4px; line-height: 1.5; }
 
+/* ---------- [2026-12-26] 페이지네이션 (회원 명단·최근 매장 활동 공용) ---------- */
+.pager { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.pager[hidden] { display: none; }
+.pager-info { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 4px; }
+.pager-range { font-size: 12.5px; color: var(--quiet); }
+.pager-status { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.pager-btns { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+.pg-btn {
+  min-width: 44px; min-height: 44px; padding: 0 12px; border-radius: 12px;
+  background: var(--surface); color: var(--text); font-size: 13.5px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+  transition: transform .12s ease-out, background .15s ease;
+}
+.pg-btn:hover:not(:disabled) { background: var(--rose-wash); }
+.pg-btn:active:not(:disabled) { transform: scale(.96); }
+.pg-btn:disabled { opacity: .42; }
+.pg-num {
+  min-width: 44px; min-height: 44px; padding: 0 8px; border-radius: 12px;
+  background: var(--surface); color: var(--text); font-size: 14px; font-weight: 700;
+  transition: transform .12s ease-out, background .15s ease;
+}
+.pg-num:hover { background: var(--rose-wash); }
+.pg-num:active { transform: scale(.96); }
+.pg-num[aria-current="page"] { background: var(--key); color: var(--on-key); }
+.pg-gap { min-width: 18px; text-align: center; color: var(--quiet); font-weight: 700; }
+
 .badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; line-height: 1.6; white-space: nowrap; }
 .badge.sage { background: var(--sage-soft); color: var(--sage-deep); }
 .badge.amber { background: var(--amber-soft); color: var(--amber); }
@@ -400,13 +431,32 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--key); outli
 
 /* ---------- 최근 매장 활동 ---------- */
 .logs-sec { margin-top: 20px; }
-.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .sec-head h2 { font-family: Hahmlet, "Nanum Myeongjo", Georgia, serif; font-size: 18px; font-weight: 700; }
+
+/* ---------- [2026-12-26] 최근 매장 활동 조회 모드 (회원 전체 보기 / 회원별 보기) ---------- */
+.seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 14px; background: var(--surface-2); }
+.seg-btn {
+  min-height: 44px; padding: 0 13px; border-radius: 11px; font-size: 13px; font-weight: 700;
+  color: var(--quiet); white-space: nowrap;
+  transition: transform .12s ease-out, background .15s ease, color .15s ease;
+}
+.seg-btn[aria-selected="true"] { background: var(--key); color: var(--on-key); }
+.seg-btn:active { transform: scale(.97); }
+.log-tools { display: grid; gap: 8px; margin-bottom: 8px; }
+@media (min-width: 640px) { .log-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; } }
+.log-tools .search input[type="text"] { height: 44px; min-height: 44px; background: var(--surface); }
+.log-select {
+  width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 14px;
+  background: var(--surface); font-size: 14px; font-weight: 600; color: var(--text);
+}
 .link-btn { min-height: 44px; padding: 0 13px; border-radius: 12px; font-size: 13px; font-weight: 600; color: var(--key-deep); background: var(--surface); transition: transform .12s ease-out; }
 .link-btn:active { transform: scale(.97); }
 .logs-card { background: var(--surface); border-radius: 20px; padding: 8px 6px; }
 @media (min-width: 960px) {
-  .logs-card { display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px; }
+  /* [2026-12-26] 10건씩 페이지로 보여 주므로 왼쪽 칸에 최신 1~5건, 오른쪽 칸에 6~10건이 위→아래 순서로 이어지게 column 흐름으로 배치 */
+  .logs-card { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(5, auto); grid-auto-flow: column; column-gap: 12px; }
+  .logs-card > .empty-line { grid-column: 1 / -1; }
 }
 .log-row { display: flex; gap: 10px; padding: 10px 12px; min-width: 0; }
 .lg-main { flex: 1 1 auto; min-width: 0; }
@@ -579,6 +629,8 @@ window.APP_CONFIG = {
         <button type="button" class="f-tab" role="tab" aria-selected="false" data-filter="near" id="filter-near" data-testid="filter-near">곧 달성 <span class="n" id="cnt-near">0</span></button>
       </div>
       <div class="list-card" id="member-list" data-testid="member-list" aria-live="polite"></div>
+      <!-- [2026-12-26] 회원 명단 페이지네이션 — 한 페이지 10건 · 이전/다음 + 페이지 번호 -->
+      <nav class="pager" id="member-pager" data-testid="member-pager" aria-label="회원 명단 페이지" hidden></nav>
     </section>
 
     <aside class="detail" id="detail" data-testid="detail" aria-label="고객 상세"></aside>
@@ -587,9 +639,24 @@ window.APP_CONFIG = {
   <section class="logs-sec" aria-label="최근 매장 활동">
     <div class="sec-head">
       <h2>최근 매장 활동</h2>
-      <button type="button" class="link-btn" id="logs-toggle" data-testid="logs-toggle" hidden></button>
+      <!-- [2026-12-26] 최근 매장 활동 조회 모드 : 회원 전체 보기(전체 회원 최신순 10건씩) / 회원별 보기(고른 회원만 10건씩) -->
+      <div class="seg" role="tablist" aria-label="최근 매장 활동 조회 모드">
+        <button type="button" class="seg-btn" role="tab" id="log-mode-all" data-testid="log-mode-all" data-log-mode="all" aria-selected="true">회원 전체 보기</button>
+        <button type="button" class="seg-btn" role="tab" id="log-mode-member" data-testid="log-mode-member" data-log-mode="member" aria-selected="false">회원별 보기</button>
+      </div>
+    </div>
+    <!-- [2026-12-26] 회원별 보기 — 회원 검색(이름·전화번호 뒷자리·회원번호) + 회원 선택 -->
+    <div class="log-tools" id="log-member-tools" data-testid="log-member-tools" hidden>
+      <div class="search">
+        <span class="s-ic"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></span>
+        <input id="log-member-search" data-testid="log-member-search" type="text" inputmode="search" autocomplete="off" placeholder="회원 이름·전화번호 뒷자리·회원번호 검색" aria-label="활동을 볼 회원 검색">
+        <button type="button" class="clear" id="log-member-search-clear" data-testid="log-member-search-clear" aria-label="검색어 지우기" hidden><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <select class="log-select" id="log-member-select" data-testid="log-member-select" aria-label="활동을 볼 회원 선택"></select>
     </div>
     <div class="logs-card" id="log-list" data-testid="log-list"></div>
+    <!-- [2026-12-26] 최근 매장 활동 페이지네이션 — 한 페이지 10건 · 모드/회원 변경 시 1페이지로 리셋 -->
+    <nav class="pager" id="log-pager" data-testid="log-pager" aria-label="최근 매장 활동 페이지" hidden></nav>
   </section>
 </main>
 
@@ -646,8 +713,10 @@ window.APP_CONFIG = {
   var COUPON_TITLE = '커트 기본권 (18,000원)';
   var COUPON_AMOUNT = 18000;
   var QUICK_AMOUNTS = [500, 1000, 2000];
-  var LOG_PREVIEW = 8;
-  var HISTORY_LIMIT = 1000;
+  // [2026-12-26] 페이지당 표시 건수 — 회원 명단·최근 매장 활동 모두 10건씩 (10건을 넘으면 페이지 처리)
+  var PAGE_SIZE = 10;
+  // [2026-12-26] 상세 패널의 회원 이력은 한 번에 최대 200건까지 (admin-api member-history pageSize 상한)
+  var DETAIL_HISTORY_PAGE_SIZE = 200;
   var KEY_MEMBERS = 'gyeongok_crm/v2_members';
   var KEY_COUPONS = 'gyeongok_crm/v2_coupons';
   var KEY_HISTORY = 'gyeongok_crm/v2_history';
@@ -815,10 +884,27 @@ window.APP_CONFIG = {
   var filter = 'all';
   var query = '';
   var detailOpen = false;
-  var logsExpanded = false;
   var freshCouponId = null;
   var openModal = null;
   var confirmCtx = null;
+
+  /* ---------- [2026-12-26] 페이지네이션·조회 모드 상태 ---------- */
+  var memberPage = 1;            // 회원 명단 현재 페이지 (10건 단위)
+  var logMode = 'all';           // 최근 매장 활동 조회 모드: 'all' = 회원 전체 보기, 'member' = 회원별 보기
+  var logPage = 1;               // 최근 매장 활동 현재 페이지 (모드 공용 · 모드 전환·회원 변경 시 1로 리셋)
+  var allHistTotal = 0;          // 회원 전체 활동 전체 건수 (서버 historyTotal)
+  var allHistServer = false;     // true = history 가 서버에서 받은 현재 페이지 (admin-api historyTotal 지원)
+  var memberLogId = null;        // 회원별 보기에서 고른 회원 id
+  var memberLogHist = [];        // 회원별 보기: 서버 모드면 현재 페이지 · 폴백이면 그 회원 전체 이력
+  var memberLogTotal = 0;
+  var memberLogServer = false;
+  var memberLogQuery = '';       // 회원별 보기 회원 검색어
+  var detailHist = [];           // 상세 패널: 선택 회원의 이력
+  var detailHistId = null;
+  var detailHistTotal = 0;
+  var detailRounds = 0;
+  var serverStats = null;        // admin-api list 가 계산한 대시보드 요약(오늘 스탬프·이번 달 스탬프·무료권 사용)
+  var roundsByMember = null;     // admin-api list 가 계산한 회원별 완료 라운드 수
 
   var detailEl = $('#detail');
   var listEl = $('#member-list');
@@ -1033,7 +1119,15 @@ window.APP_CONFIG = {
       .sort(function (a, b) { return String(b.used_at || '').localeCompare(String(a.used_at || '')); });
   }
   function historyOf(id) { return history.filter(function (h) { return h.member_id === id; }); }
-  function roundsOf(id) { return historyOf(id).filter(function (h) { return h.type === 'coupon_issue'; }).length; }
+  function roundsOf(id) {
+    // [2026-12-26] 최근 매장 활동이 페이지 단위로 내려오므로 완료 라운드는 서버 집계(roundsByMember)를 우선 사용
+    if (dbMode) {
+      if (roundsByMember && typeof roundsByMember[id] === 'number') return roundsByMember[id];
+      if (detailHistId === id) return toInt(detailRounds, 0);
+      return 0;
+    }
+    return historyOf(id).filter(function (h) { return h.type === 'coupon_issue'; }).length;
+  }
   function kindMeta(k) { return KIND_META[k] || { label: k, tone: '' }; }
   function logDelta(h) {
     switch (h.type) {
@@ -1096,17 +1190,84 @@ window.APP_CONFIG = {
   }
 
   /* ---------- 데이터 새로고침 (실DB ↔ 로컬 미리보기) ---------- */
+  // [2026-12-26] 회원 한 명의 매장 활동(이력) — admin-api action=member-history (page·pageSize)
+  function fetchMemberHistory(memberId, page, pageSize) {
+    return adminApi('member-history', { memberId: memberId, page: page || 1, pageSize: pageSize || PAGE_SIZE });
+  }
+
+  // [2026-12-26] 회원별 보기 — 고른 회원이 없거나 목록·검색에서 사라졌으면 선택을 보정
+  function normalizeLogMember() {
+    if (logMode !== 'member') return;
+    var cands = logMemberCandidates();
+    if (cands.length && (!memberLogId || !cands.some(function (m) { return m.id === memberLogId; }))) {
+      memberLogId = cands[0].id;
+    }
+    if (!memberLogId) {
+      memberLogId = (selectedId && memberById(selectedId)) ? selectedId : (members.length ? members[0].id : null);
+    }
+  }
+
   function dbRefresh() {
     // [2026-12-26] DB 테이블·RPC 직접 호출 대신 사장님용 Edge Function(admin-api) action=list 한 번으로
     //   회원(복호화된 전체 번호) · 쿠폰 · 이력을 함께 받아옵니다.
-    return adminApi('list').then(function (res) {
+    // [2026-12-26] historyPage·historyPageSize 를 넘겨 최근 매장 활동을 서버에서 10건씩 페이지로 받아옵니다.
+    var payload = { historyPage: logMode === 'all' ? logPage : 1, historyPageSize: PAGE_SIZE };
+    return adminApi('list', payload).then(function (res) {
       members = Array.isArray(res.members) ? res.members : [];
       coupons = Array.isArray(res.coupons) ? res.coupons : [];
       history = Array.isArray(res.history) ? res.history : [];
+      allHistServer = typeof res.historyTotal === 'number';
+      allHistTotal = allHistServer ? res.historyTotal : history.length;
+      serverStats = (res.stats && typeof res.stats === 'object') ? res.stats : null;
+      roundsByMember = (res.roundsByMember && typeof res.roundsByMember === 'object') ? res.roundsByMember : null;
+
+      if (selectedId && !memberById(selectedId)) { selectedId = null; detailOpen = false; }
+      if (!selectedId && members.length) selectedId = members[0].id;
+      normalizeLogMember();
+
+      // [2026-12-26] 상세 패널용 — 선택 회원의 이력 (최근 200건까지 한 번에)
+      if (selectedId) {
+        var wantId = selectedId;
+        return fetchMemberHistory(wantId, 1, DETAIL_HISTORY_PAGE_SIZE).then(function (r) {
+          detailHist = Array.isArray(r.history) ? r.history : [];
+          detailHistId = wantId;
+          detailHistTotal = typeof r.total === 'number' ? r.total : detailHist.length;
+          detailRounds = typeof r.rounds === 'number' ? r.rounds : detailHist.filter(function (h) { return h.type === 'coupon_issue'; }).length;
+        }).catch(function () {
+          // 구 서버(member-history 없음) 폴백 — 현재 받아온 이력에서 추린다
+          detailHist = history.filter(function (h) { return h.member_id === wantId; });
+          detailHistId = wantId;
+          detailHistTotal = detailHist.length;
+          detailRounds = detailHist.filter(function (h) { return h.type === 'coupon_issue'; }).length;
+        });
+      }
+      detailHist = []; detailHistId = null; detailHistTotal = 0; detailRounds = 0;
+      return null;
+    }).then(function () {
+      // [2026-12-26] 회원별 보기 — 고른 회원의 매장 활동 페이지
+      if (logMode === 'member' && memberLogId) return dbRefreshMemberLog();
+      return null;
     });
   }
 
-  function refresh() {
+  // [2026-12-26] 회원별 보기: admin-api member-history 로 그 회원의 이력 페이지를 받아온다
+  function dbRefreshMemberLog() {
+    var wantId = memberLogId;
+    return fetchMemberHistory(wantId, logPage, PAGE_SIZE).then(function (r) {
+      if (wantId !== memberLogId) return;
+      memberLogHist = Array.isArray(r.history) ? r.history : [];
+      memberLogServer = typeof r.total === 'number';
+      memberLogTotal = memberLogServer ? r.total : memberLogHist.length;
+      if (typeof r.rounds === 'number' && detailHistId === wantId) detailRounds = r.rounds;
+    }).catch(function () {
+      // 구 서버 폴백 — 현재 받아온 이력에서 그 회원 것만 추려 클라이언트에서 페이지 처리
+      memberLogHist = history.filter(function (h) { return h.member_id === wantId; });
+      memberLogServer = false;
+      memberLogTotal = memberLogHist.length;
+    });
+  }
+
+  function refresh(retry) {
     var job;
     if (dbMode) {
       job = dbRefresh();
@@ -1118,6 +1279,22 @@ window.APP_CONFIG = {
       sortAll();
       if (selectedId && !memberById(selectedId)) { selectedId = null; detailOpen = false; }
       if (!selectedId && members.length) selectedId = members[0].id;
+      if (!dbMode) {
+        // 로컬 미리보기 — 메모리(history)에서 상세 이력·회원별 활동을 그대로 파생 (클라이언트 페이지 처리)
+        detailHist = selectedId ? historyOf(selectedId) : [];
+        detailHistId = selectedId || null;
+        detailHistTotal = detailHist.length;
+        detailRounds = detailHist.filter(function (h) { return h.type === 'coupon_issue'; }).length;
+        normalizeLogMember();
+        if (logMode === 'member' && memberLogId) {
+          memberLogHist = historyOf(memberLogId);
+          memberLogServer = false;
+          memberLogTotal = memberLogHist.length;
+        }
+      }
+      var clamped = clampPaging();
+      // [2026-12-26] 데이터가 줄어 현재 페이지가 범위를 벗어나면, 서버 페이지 모드에서는 그 페이지를 다시 받아온다
+      if (clamped && dbMode && !retry) return refresh(true);
       renderAll();
       updateBodyLock();
     });
@@ -1134,13 +1311,20 @@ window.APP_CONFIG = {
     });
     var today = kstTodayKey(), month = kstMonthKey();
     var todayStamps = 0, monthStamps = 0, monthUsed = 0;
-    history.forEach(function (h) {
-      if (h.type === 'stamp_add' && kstDay(h.created_at) === today) todayStamps++;
-      if (kstMonth(h.created_at) === month) {
-        if (h.type === 'stamp_add') monthStamps++;
-        if (h.type === 'coupon_use') monthUsed++;
-      }
-    });
+    if (dbMode && serverStats) {
+      // [2026-12-26] 최근 매장 활동은 페이지 단위(10건)로 내려오므로, 대시보드 통계는 admin-api list 가 계산한 값 사용
+      todayStamps = toInt(serverStats.todayStamps, 0);
+      monthStamps = toInt(serverStats.monthStamps, 0);
+      monthUsed = toInt(serverStats.monthUsed, 0);
+    } else {
+      history.forEach(function (h) {
+        if (h.type === 'stamp_add' && kstDay(h.created_at) === today) todayStamps++;
+        if (kstMonth(h.created_at) === month) {
+          if (h.type === 'stamp_add') monthStamps++;
+          if (h.type === 'coupon_use') monthUsed++;
+        }
+      });
+    }
     return { count: members.length, avail: avail, pts: pts, withCoupon: withCoupon, todayStamps: todayStamps, monthStamps: monthStamps, monthUsed: monthUsed, monthTreat: monthStamps + monthUsed };
   }
   function statTile(testid, label, value, unit, sub) {
@@ -1173,7 +1357,9 @@ window.APP_CONFIG = {
     if (String(m.name || '').toLowerCase().indexOf(ql) >= 0) return true;
     if (memberCode(m.id).toLowerCase().indexOf(ql) >= 0) return true;
     if (String(m.memo || '').toLowerCase().indexOf(ql) >= 0) return true;
-    if (qd && digits(m.phone).indexOf(qd) >= 0) return true;
+    // [2026-12-26] 전화번호 숫자 매치는 숫자만 입력한 검색어(예: 7316 · 010-2845-7316)일 때만 — "회원2" 같은 이름 검색어가
+    //   숫자 하나("2") 때문에 모든 전화번호에 걸리는 일이 없도록
+    if (/^[\d\s-]+$/.test(q) && qd && digits(m.phone).indexOf(qd) >= 0) return true;
     return false;
   }
   function filteredMembers() {
@@ -1241,7 +1427,9 @@ window.APP_CONFIG = {
 
     var avail = availableCoupons(m.id);
     var used = usedCoupons(m.id);
-    var hist = historyOf(m.id);
+    // [2026-12-26] 상세 이력은 서버(member-history)에서 받은 detailHist 사용 · 선택 회원과 일치할 때만
+    var hist = (detailHistId === m.id) ? detailHist : (dbMode ? [] : historyOf(m.id));
+    var histTotal = (detailHistId === m.id) ? detailHistTotal : hist.length;
 
     var html = '<div class="d-inner">';
 
@@ -1314,7 +1502,7 @@ window.APP_CONFIG = {
 
     /* 이력 */
     html += '<section class="d-sec">' +
-      '<h3 class="d-h">방문·적립·시술 이력 <span class="h-count">' + hist.length + '건</span></h3>' +
+      '<h3 class="d-h">방문·적립·시술 이력 <span class="h-count">' + histTotal + '건' + (histTotal > hist.length ? ' · 최근 ' + hist.length + '건 표시' : '') + '</span></h3>' +
       (hist.length ? '<ul class="hist" data-testid="hist-list">' + hist.map(histRowHtml).join('') + '</ul>' : '<p class="empty-line">아직 기록이 없습니다.</p>') +
       '</section>';
 
@@ -1339,12 +1527,148 @@ window.APP_CONFIG = {
       '<div class="lg-side"><span class="lg-delta mono ' + meta.tone + '">' + esc(logDelta(h)) + '</span><span class="lg-time mono">' + fmtDateTime(h.created_at) + '</span></div>' +
       '</div>';
   }
+  /* ---------- [2026-12-26] 페이지네이션 UI (회원 명단·최근 매장 활동 공용) ---------- */
+  function pageWindow(current, pages) {
+    var out = [];
+    if (pages <= 7) { for (var i = 1; i <= pages; i++) out.push(i); return out; }
+    out.push(1);
+    var s = Math.max(2, current - 1), e = Math.min(pages - 1, current + 1);
+    if (s > 2) out.push('gap');
+    for (var j = s; j <= e; j++) out.push(j);
+    if (e < pages - 1) out.push('gap');
+    out.push(pages);
+    return out;
+  }
+  function renderPager(el, cfg) {
+    // cfg: { testid, page, total, unit }
+    var total = Math.max(0, toInt(cfg.total, 0));
+    var pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    var page = Math.min(Math.max(1, toInt(cfg.page, 1)), pages);
+    if (!total) { el.hidden = true; el.innerHTML = ''; return; }
+    var from = (page - 1) * PAGE_SIZE + 1;
+    var to = Math.min(total, page * PAGE_SIZE);
+    var t = cfg.testid;
+    var html = '<div class="pager-info">' +
+      '<span class="pager-range mono" data-testid="' + t + '-range">전체 ' + fmtNum(total) + cfg.unit + ' 중 ' + from + '–' + to + '</span>' +
+      '<span class="pager-status mono" data-testid="' + t + '-status">' + page + ' / ' + pages + ' 페이지</span>' +
+      '</div>';
+    if (pages > 1) {
+      html += '<div class="pager-btns">' +
+        '<button type="button" class="pg-btn" data-testid="' + t + '-prev" data-page="' + (page - 1) + '" aria-label="이전 페이지"' + (page <= 1 ? ' disabled' : '') + '>‹ 이전</button>';
+      pageWindow(page, pages).forEach(function (p) {
+        if (p === 'gap') { html += '<span class="pg-gap" aria-hidden="true">…</span>'; return; }
+        html += '<button type="button" class="pg-num mono" data-testid="' + t + '-page-' + p + '" data-page="' + p + '"' + (p === page ? ' aria-current="page"' : '') + ' aria-label="' + p + '페이지">' + p + '</button>';
+      });
+      html += '<button type="button" class="pg-btn" data-testid="' + t + '-next" data-page="' + (page + 1) + '" aria-label="다음 페이지"' + (page >= pages ? ' disabled' : '') + '>다음 ›</button>' +
+        '</div>';
+    }
+    el.hidden = false;
+    el.innerHTML = html;
+  }
+
+  // [2026-12-26] 페이지 범위 보정 — 데이터가 줄어 현재 페이지가 범위를 벗어나면 마지막 페이지로 (바뀌면 true)
+  function clampPaging() {
+    var changed = false;
+    var mPages = Math.max(1, Math.ceil(filteredMembers().length / PAGE_SIZE));
+    if (memberPage > mPages) { memberPage = mPages; changed = true; }
+    if (memberPage < 1) { memberPage = 1; changed = true; }
+
+    var total = 0;
+    if (logMode === 'all') total = (dbMode && allHistServer) ? allHistTotal : history.length;
+    else if (memberLogId) total = dbMode ? memberLogTotal : historyOf(memberLogId).length;
+    var lPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (logPage > lPages) { logPage = lPages; changed = true; }
+    if (logPage < 1) { logPage = 1; changed = true; }
+    return changed;
+  }
+
+  /* ---------- [2026-12-26] 최근 매장 활동 — 회원 전체 보기 / 회원별 보기 ---------- */
+  function matchesLogMember(m, q) {
+    var ql = q.toLowerCase(), qd = digits(q);
+    if (String(m.name || '').toLowerCase().indexOf(ql) >= 0) return true;
+    if (memberCode(m.id).toLowerCase().indexOf(ql) >= 0) return true;
+    // [2026-12-26] 전화번호 뒷자리 검색은 숫자만 입력했을 때만 (이름에 숫자가 섞여도 전화번호 전체에 걸리지 않도록)
+    if (/^[\d\s-]+$/.test(q) && qd && digits(m.phone).indexOf(qd) >= 0) return true;
+    return false;
+  }
+  function logMemberCandidates() {
+    var q = memberLogQuery.trim();
+    if (!q) return members;
+    return members.filter(function (m) { return matchesLogMember(m, q); });
+  }
+  function logMemberLabel(m) {
+    var d = digits(m.phone);
+    return m.name + ' · ' + memberCode(m.id) + (d.length >= 4 ? ' · 끝 ' + d.slice(-4) : '');
+  }
+  function renderLogMemberTools() {
+    var tools = $('#log-member-tools');
+    tools.hidden = logMode !== 'member';
+    $all('.seg-btn').forEach(function (b) {
+      b.setAttribute('aria-selected', b.getAttribute('data-log-mode') === logMode ? 'true' : 'false');
+    });
+    if (logMode !== 'member') return;
+    var sel = $('#log-member-select');
+    var cands = logMemberCandidates();
+    sel.innerHTML = cands.length
+      ? cands.map(function (m) { return '<option value="' + esc(m.id) + '">' + esc(logMemberLabel(m)) + '</option>'; }).join('')
+      : '<option value="">검색에 맞는 회원이 없습니다</option>';
+    if (memberLogId && cands.some(function (m) { return m.id === memberLogId; })) sel.value = memberLogId;
+    else if (cands.length) sel.value = cands[0].id;
+    $('#log-member-search-clear').hidden = !memberLogQuery;
+  }
+  function logsData() {
+    // 반환: { items: 이번 페이지에 보여 줄 줄, total: 전체 건수 }
+    if (logMode === 'member') {
+      if (!memberLogId) return { items: [], total: 0 };
+      if (dbMode) {
+        if (memberLogServer) return { items: memberLogHist, total: memberLogTotal };
+        // 구 서버 폴백 — 회원 전체 이력을 클라이언트에서 10건씩 자른다
+        return { items: memberLogHist.slice((logPage - 1) * PAGE_SIZE, logPage * PAGE_SIZE), total: memberLogHist.length };
+      }
+      var mine = historyOf(memberLogId);
+      return { items: mine.slice((logPage - 1) * PAGE_SIZE, logPage * PAGE_SIZE), total: mine.length };
+    }
+    if (dbMode && allHistServer) return { items: history, total: allHistTotal };
+    return { items: history.slice((logPage - 1) * PAGE_SIZE, logPage * PAGE_SIZE), total: history.length };
+  }
   function renderLogs() {
-    var list = logsExpanded ? history : history.slice(0, LOG_PREVIEW);
-    $('#log-list').innerHTML = list.length ? list.map(logRowHtml).join('') : '<p class="empty-line" style="padding:14px 12px">아직 활동 기록이 없습니다.</p>';
-    var tg = $('#logs-toggle');
-    tg.hidden = history.length <= LOG_PREVIEW;
-    tg.textContent = logsExpanded ? '접기' : '전체 보기 (' + history.length + '건)';
+    renderLogMemberTools();
+    var logEl = $('#log-list');
+    var pagerEl = $('#log-pager');
+    if (logMode === 'member' && !members.length) {
+      logEl.innerHTML = '<p class="empty-line" style="padding:14px 12px">등록된 회원이 없습니다.</p>';
+      renderPager(pagerEl, { testid: 'log-pager', page: 1, total: 0, unit: '건' });
+      return;
+    }
+    if (logMode === 'member' && !logMemberCandidates().length) {
+      logEl.innerHTML = '<p class="empty-line" style="padding:14px 12px">검색어에 맞는 회원이 없습니다.</p>';
+      renderPager(pagerEl, { testid: 'log-pager', page: 1, total: 0, unit: '건' });
+      return;
+    }
+    if (logMode === 'member' && !memberLogId) {
+      logEl.innerHTML = '<p class="empty-line" style="padding:14px 12px">회원별 보기에서 활동을 볼 회원을 선택해 주세요.</p>';
+      renderPager(pagerEl, { testid: 'log-pager', page: 1, total: 0, unit: '건' });
+      return;
+    }
+    var d = logsData();
+    var pages = Math.max(1, Math.ceil(d.total / PAGE_SIZE));
+    if (logPage > pages) logPage = pages;
+    if (logPage < 1) logPage = 1;
+    logEl.innerHTML = d.items.length ? d.items.map(logRowHtml).join('') : '<p class="empty-line" style="padding:14px 12px">아직 활동 기록이 없습니다.</p>';
+    renderPager(pagerEl, { testid: 'log-pager', page: logPage, total: d.total, unit: '건' });
+  }
+
+  /* ---------- [2026-12-26] 최근 매장 활동 조회 모드 전환 (회원 전체 보기 ↔ 회원별 보기) ---------- */
+  function setLogMode(mode) {
+    mode = mode === 'member' ? 'member' : 'all';
+    if (mode === logMode) return;
+    logMode = mode;
+    logPage = 1;   // [2026-12-26] 모드 전환 시 항상 1페이지로 리셋
+    if (mode === 'member' && (!memberLogId || !memberById(memberLogId))) {
+      // 회원별 보기로 들어오면 현재 선택된 회원(없으면 첫 회원) 기준
+      memberLogId = (selectedId && memberById(selectedId)) ? selectedId : (members.length ? members[0].id : null);
+    }
+    refresh();
   }
 
   /* ---------- 전체 렌더 ---------- */
@@ -1360,13 +1684,21 @@ window.APP_CONFIG = {
     var list = filteredMembers();
     if (!members.length) {
       listEl.innerHTML = '<div class="list-empty"><b>등록된 고객이 없습니다</b><span>위의 ‘신규 고객’ 버튼으로 첫 고객을 등록해 보세요.</span></div>';
+      renderPager($('#member-pager'), { testid: 'member-pager', page: 1, total: 0, unit: '명' });
       return;
     }
     if (!list.length) {
       listEl.innerHTML = '<div class="list-empty"><b>조건에 맞는 고객이 없습니다</b><span>검색어를 지우거나 다른 필터를 선택해 보세요.</span></div>';
+      renderPager($('#member-pager'), { testid: 'member-pager', page: 1, total: 0, unit: '명' });
       return;
     }
-    listEl.innerHTML = list.map(rowHtml).join('');
+    // [2026-12-26] 회원 명단도 한 페이지 10건씩 — 페이지 번호·이전/다음으로 넘김
+    var pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    if (memberPage > pages) memberPage = pages;
+    if (memberPage < 1) memberPage = 1;
+    var start = (memberPage - 1) * PAGE_SIZE;
+    listEl.innerHTML = list.slice(start, start + PAGE_SIZE).map(rowHtml).join('');
+    renderPager($('#member-pager'), { testid: 'member-pager', page: memberPage, total: list.length, unit: '명' });
   }
 
   /* ---------- 잠금 ---------- */
@@ -1709,6 +2041,14 @@ window.APP_CONFIG = {
       if (newId) selectedId = newId;
       detailOpen = true;
       return refresh().then(function () {
+        // [2026-12-26] 새로 등록한 회원이 보이는 페이지로 이동 (회원 명단 10건 페이지네이션)
+        if (newId) {
+          var fl = filteredMembers();
+          for (var i = 0; i < fl.length; i++) {
+            if (fl[i].id === newId) { memberPage = Math.floor(i / PAGE_SIZE) + 1; break; }
+          }
+          renderList();
+        }
         var mm = newId ? memberById(newId) : null;
         toast(name + ' 고객을 등록했습니다' + (mm ? ' (' + memberCode(mm.id) + ')' : '') + '.');
       });
@@ -1781,22 +2121,26 @@ window.APP_CONFIG = {
     if (!row) return;
     selectedId = row.getAttribute('data-id');
     detailOpen = true;
-    renderList();
-    renderDetail();
-    updateBodyLock();
+    // [2026-12-26] 회원을 클릭하면 최근 매장 활동도 그 회원의 「회원별 보기」로 자동 전환 (1페이지부터)
+    logMode = 'member';
+    memberLogId = selectedId;
+    logPage = 1;
+    refresh();
   });
   $('#search').addEventListener('input', function () {
     query = this.value;
+    memberPage = 1;   // [2026-12-26] 검색어 입력 시 회원 명단은 1페이지로 리셋
     $('#search-clear').hidden = !this.value;
     renderList();
   });
   $('#search-clear').addEventListener('click', function () {
     var s = $('#search');
-    s.value = ''; query = ''; this.hidden = true; renderList(); s.focus();
+    s.value = ''; query = ''; memberPage = 1; this.hidden = true; renderList(); s.focus();
   });
   $all('.f-tab').forEach(function (b) {
     b.addEventListener('click', function () {
       filter = b.getAttribute('data-filter');
+      memberPage = 1;   // [2026-12-26] 필터를 바꾸면 회원 명단은 1페이지로 리셋
       setFilterUI();
       renderList();
     });
@@ -1805,7 +2149,54 @@ window.APP_CONFIG = {
   /* ---------- 이벤트: 상단·활동 ---------- */
   $('#open-new').addEventListener('click', openNew);
   $('#export-csv').addEventListener('click', exportCsv);
-  $('#logs-toggle').addEventListener('click', function () { logsExpanded = !logsExpanded; renderLogs(); });
+
+  // [2026-12-26] 회원 명단 페이지네이션 — 이전/다음·페이지 번호 클릭
+  $('#member-pager').addEventListener('click', function (ev) {
+    var b = ev.target.closest ? ev.target.closest('button[data-page]') : null;
+    if (!b || b.disabled) return;
+    var p = toInt(b.getAttribute('data-page'), memberPage);
+    if (p < 1 || p === memberPage) return;
+    memberPage = p;
+    renderList();
+  });
+
+  // [2026-12-26] 최근 매장 활동 — 조회 모드(회원 전체 보기 / 회원별 보기) + 페이지네이션 + 회원 검색·선택
+  $all('.seg-btn').forEach(function (b) {
+    b.addEventListener('click', function () { setLogMode(b.getAttribute('data-log-mode')); });
+  });
+  $('#log-pager').addEventListener('click', function (ev) {
+    var b = ev.target.closest ? ev.target.closest('button[data-page]') : null;
+    if (!b || b.disabled) return;
+    var p = toInt(b.getAttribute('data-page'), logPage);
+    if (p < 1 || p === logPage) return;
+    logPage = p;
+    // 서버 페이지 모드면 그 페이지를 다시 받아오고, 로컬/폴백 모드는 받아 둔 이력에서 잘라 보여 준다
+    var serverPaged = dbMode && (logMode === 'all' ? allHistServer : memberLogServer);
+    if (serverPaged) refresh(); else renderLogs();
+  });
+  $('#log-member-search').addEventListener('input', function () {
+    memberLogQuery = this.value;
+    $('#log-member-search-clear').hidden = !this.value;
+    var cands = logMemberCandidates();
+    if (cands.length && !cands.some(function (m) { return m.id === memberLogId; })) {
+      memberLogId = cands[0].id;
+      logPage = 1;   // [2026-12-26] 검색으로 회원이 바뀌면 1페이지로 리셋
+      refresh();
+      return;
+    }
+    renderLogs();
+  });
+  $('#log-member-search-clear').addEventListener('click', function () {
+    var s = $('#log-member-search');
+    s.value = ''; memberLogQuery = ''; this.hidden = true;
+    renderLogs(); s.focus();
+  });
+  $('#log-member-select').addEventListener('change', function () {
+    if (!this.value) return;
+    memberLogId = this.value;
+    logPage = 1;   // [2026-12-26] 회원을 바꾸면 1페이지로 리셋
+    refresh();
+  });
 
   /* ---------- 이벤트: 확인 시트 ---------- */
   $('#confirm-cancel').addEventListener('click', closeConfirm);
@@ -1878,11 +2269,17 @@ window.APP_CONFIG = {
 
   function resetData() {
     members = []; coupons = []; history = [];
-    selectedId = null; detailOpen = false; logsExpanded = false; freshCouponId = null;
+    selectedId = null; detailOpen = false; freshCouponId = null;
+    // [2026-12-26] 페이지네이션·조회 모드 상태도 초기화
+    memberPage = 1; logMode = 'all'; logPage = 1; allHistTotal = 0; allHistServer = false;
+    memberLogId = null; memberLogHist = []; memberLogTotal = 0; memberLogServer = false; memberLogQuery = '';
+    detailHist = []; detailHistId = null; detailHistTotal = 0; detailRounds = 0;
+    serverStats = null; roundsByMember = null;
     confirmCtx = null; openModal = null;
     $('#confirm-overlay').hidden = true;
     $('#new-overlay').hidden = true;
     $('#search').value = ''; query = ''; filter = 'all'; $('#search-clear').hidden = true;
+    $('#log-member-search').value = ''; $('#log-member-search-clear').hidden = true;
     setFilterUI();
     renderAll();
   }
