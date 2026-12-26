@@ -1,7 +1,7 @@
 # 경옥 헤어샵 회원 멤버십 & 고객 관리
 
-- 손님용 멤버십: https://wyh760.github.io/bomgyeol-hair/
-- 사장님 CRM: https://wyh760.github.io/bomgyeol-hair/admin/
+- 손님용 멤버십: https://wyh760.github.io/gyeongok-hair/
+- 사장님 CRM: https://wyh760.github.io/gyeongok-hair/admin/
 
 ## 파일 구조 (2026-12-26 · 5개 핵심 파일)
 
